@@ -293,10 +293,23 @@ int main(int argc, char** argv)
         reinterpret_cast<uint8_t*>(devQ), reinterpret_cast<uint8_t*>(devK), reinterpret_cast<uint8_t*>(devV),
         reinterpret_cast<uint8_t*>(devO), B, N, S, softmaxScale, requestedAicCoreNum, stream);
     if (!launched) {
-        releaseDeviceMemory();
-        CHECK_ACL(aclrtDestroyStream(stream));
-        CHECK_ACL(aclrtResetDevice(deviceId));
-        CHECK_ACL(aclFinalize());
+        // FlashAttnLiteNPU 返回 false 可能对应流同步失败（kernel 仍在途）：
+        // 跳过主动 aclrtFree/aclrtDestroyStream，避免释放仍被在途 kernel 访问的 Q/K/V/O，
+        // 交由 aclrtResetDevice 与 aclFinalize 统一回收设备资源。
+        (void)devQGuard.release();
+        (void)devKGuard.release();
+        (void)devVGuard.release();
+        (void)devOGuard.release();
+        const aclError resetErr = aclrtResetDevice(deviceId);
+        if (resetErr != ACL_SUCCESS) {
+            std::fprintf(stderr, "ACL 错误 %d，位置：%s:%d (aclrtResetDevice 失败)\n",
+                         static_cast<int>(resetErr), __FILE__, __LINE__);
+        }
+        const aclError finalizeErr = aclFinalize();
+        if (finalizeErr != ACL_SUCCESS) {
+            std::fprintf(stderr, "ACL 错误 %d，位置：%s:%d (aclFinalize 失败)\n",
+                         static_cast<int>(finalizeErr), __FILE__, __LINE__);
+        }
         return 1;
     }
     CHECK_ACL(aclrtSynchronizeStream(stream));
